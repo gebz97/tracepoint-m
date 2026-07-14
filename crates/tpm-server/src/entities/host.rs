@@ -14,6 +14,8 @@ pub struct Model {
     pub kernel_version: Option<String>,
     pub status: String,
     pub location_id: Option<Uuid>,
+    pub ssh_user: Option<String>,
+    pub ssh_port: Option<i32>,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
 }

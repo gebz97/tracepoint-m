@@ -20,6 +20,8 @@ pub struct CreateHost {
     pub architecture: Option<String>,
     pub kernel_version: Option<String>,
     pub location_id: Option<Uuid>,
+    pub ssh_user: Option<String>,
+    pub ssh_port: Option<i32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -32,6 +34,8 @@ pub struct UpdateHost {
     pub kernel_version: Option<Option<String>>,
     pub status: Option<String>,
     pub location_id: Option<Option<Uuid>>,
+    pub ssh_user: Option<Option<String>>,
+    pub ssh_port: Option<Option<i32>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -45,6 +49,8 @@ pub struct HostResponse {
     pub kernel_version: Option<String>,
     pub status: String,
     pub location_id: Option<Uuid>,
+    pub ssh_user: Option<String>,
+    pub ssh_port: Option<i32>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -61,6 +67,8 @@ impl From<host::Model> for HostResponse {
             kernel_version: m.kernel_version,
             status: m.status,
             location_id: m.location_id,
+            ssh_user: m.ssh_user,
+            ssh_port: m.ssh_port,
             created_at: m.created_at.to_rfc3339(),
             updated_at: m.updated_at.to_rfc3339(),
         }
@@ -166,6 +174,14 @@ pub async fn create(
     Json(input): Json<CreateHost>,
 ) -> Result<(StatusCode, Json<HostResponse>), AppError> {
     let now = chrono::Utc::now();
+    let ssh_user = match input.ssh_user {
+        Some(v) => v,
+        None => "root".to_string(),
+    };
+    let ssh_port = match input.ssh_port {
+        Some(v) => v,
+        None => 22,
+    };
     let model = host::ActiveModel {
         id: Set(Uuid::new_v4()),
         name: Set(input.name),
@@ -176,6 +192,8 @@ pub async fn create(
         kernel_version: Set(input.kernel_version),
         status: Set("active".to_string()),
         location_id: Set(input.location_id),
+        ssh_user: Set(Some(ssh_user)),
+        ssh_port: Set(Some(ssh_port)),
         created_at: Set(now.into()),
         updated_at: Set(now.into()),
     };
@@ -218,6 +236,12 @@ pub async fn update(
     }
     if let Some(v) = input.location_id {
         active.location_id = Set(v);
+    }
+    if let Some(v) = input.ssh_user {
+        active.ssh_user = Set(v);
+    }
+    if let Some(v) = input.ssh_port {
+        active.ssh_port = Set(v);
     }
 
     active.updated_at = Set(chrono::Utc::now().into());

@@ -14,7 +14,7 @@ Import security advisories from multiple sources, match against host package inv
 
 ## Out of Scope
 - Applying errata (delegated to remote execution / Ansible — Stage 9 or later)
-- Agent-side reporting (errata matching is server-side; agent only reports installed packages)
+- Host-side errata reporting (matching is server-side; installed package inventory collected over SSH)
 
 ## Key Decisions
 - Matching is server-side via a refreshable materialized view, not per-host cache rows

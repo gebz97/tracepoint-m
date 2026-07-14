@@ -7,7 +7,7 @@ Design and implement edge proxies for content distribution to multiple datacente
 - Proxy binary (lightweight, single binary, no plugin language runtime)
 - Proxy ←→ server mTLS communication with automatic cert rotation
 - Content caching: CAS subset pulled on demand (not full mirror)
-- Proxy registration and health reporting via gRPC stream
+- Proxy registration and health reporting via REST (periodic HTTP POST)
 - Independent operation: proxy serves cached content if the server is unreachable
 - Server-side proxy health dashboard and alerting
 - Content routing: hosts directed to nearest proxy based on location
@@ -20,7 +20,7 @@ Design and implement edge proxies for content distribution to multiple datacente
 ## Key Decisions
 - Proxy is a single Rust binary, not a collection of Ruby plugins
 - Content caching: pull-through cache — first request fetches from the server, subsequent requests served locally. LRU eviction with configurable max disk usage
-- Proxy ↔ server: gRPC bidirectional stream for health + command channel
+- Proxy ↔ server: REST/HTTP with mTLS. Proxy polls server for health, fetches content via HTTP GET
 - Proxy independence: if the server is unreachable, the proxy serves cached content and queues requests for reconnection. No full-provisioning dependency on the server
 - Proxy registration: outbound connection to the server with a pre-shared bootstrap token. Server issues short-lived mTLS certs after registration
 - Content routing: server returns the nearest proxy URL based on the host's location tag

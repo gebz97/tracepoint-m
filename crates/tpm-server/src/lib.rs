@@ -9,5 +9,6 @@ pub mod entities;
 pub mod error;
 pub mod gc;
 pub mod middleware;
+pub mod ssh;
 pub mod state;
 pub mod sync;

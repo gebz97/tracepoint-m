@@ -25,7 +25,7 @@ Design and implement the core PostgreSQL schema, migrations, and data access lay
 - `LISTEN`/`NOTIFY` for cross-process event signaling (used later by workflow engine) // the workflow engine concept needs to be evaluated to begin with, this is a linux management solution, not a workflow orchestration engine
 
 ## Acceptance Criteria
-- `migrate up` and `migrate down` complete cleanly on a fresh PostgreSQL 16+
+- `migrate up` and `migrate down` complete cleanly on a fresh PostgreSQL 18+
 - Insert 100k hosts, 1M package refs, 10k repos — queries return in <50ms // This goal might be a bit unrealistic
 - Foreign key and index analysis shows no sequential scans on common query paths
 - Migration rollback restores the previous schema state without data loss

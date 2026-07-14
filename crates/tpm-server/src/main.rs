@@ -224,10 +224,16 @@ async fn cmd_start(config_path: &std::path::Path) -> Result<(), Box<dyn std::err
 
     let db_conn = db::create_pool(&config).await?;
 
+    let ssh_pool = Arc::new(tpm_server::ssh::pool::SshPool::new(
+        std::path::PathBuf::from(&config.ssh.key_path),
+        config.ssh.pool_size as usize,
+    ));
+
     let listen_addr = config.server.listen.clone();
     let state = AppState {
         config: Arc::new(config),
         db: db_conn,
+        ssh_pool,
     };
 
     let app = tpm_server::api::router(state);

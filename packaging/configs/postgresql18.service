@@ -1,0 +1,14 @@
+[Unit]
+Description=PostgreSQL 18 (Vendored for Tracepoint)
+After=network.target
+
+[Service]
+Type=forking
+User=postgres
+ExecStart=@@PREFIX@@/pg/bin/pg_ctl -D @@DATA_DIR@@/server/pgsql18 -l @@LOG_DIR@@/pgsql18.log start
+ExecStop=@@PREFIX@@/pg/bin/pg_ctl -D @@DATA_DIR@@/server/pgsql18 -m fast stop
+ExecReload=/bin/kill -HUP $MAINPID
+TimeoutSec=120
+
+[Install]
+WantedBy=multi-user.target

@@ -160,24 +160,24 @@ Design features from Red Hat Satellite worth preserving, annotated with decision
 
 ---
 
-## 9. Client-Side Registration Tool
+## 9. Host Registration (Agentless, SSH-Based)
 
 **Source:** subscription-manager
 
-**Why it's good:** A client tool that handles auth, repo configuration, and fact reporting is necessary for host lifecycle management.
+**Why it's good:** A registration flow that handles auth, repo configuration, and fact reporting is necessary for host lifecycle management.
 
-**What Satellite did wrong:** RHEL-only. Slow and fragile — failed on DNS, proxy, clock skew, server 500 with useless errors. Not idempotent. Cert renewal opaque.
+**What Satellite did wrong:** RHEL-only. Slow and fragile — failed on DNS, proxy, clock skew, server 500 with useless errors. Not idempotent. Cert renewal opaque. Required a client agent (subscription-manager, goferd) that had to be installed, managed, and debugged on every host.
 
-**Decision:** KEEP. New tool — must support multiple package managers: DNF (RHEL/Fedora/Rocky/Alma), APT (Debian/Ubuntu), Zypper (SUSE/openSUSE). Subscription-manager's RHEL-only approach is dead on arrival.
+**Decision:** REDESIGN. No agent binary. The server reaches hosts over SSH — fact collection, repo configuration, and registration are all performed server-side via SSH command execution. Hosts only need SSH key-based access, which is already standard infrastructure. This eliminates the agent as a failure mode entirely.
 
 **Open questions:**
-- Single agent binary that detects the package manager at runtime?
-- Registration payload: what does the agent send vs. what does the server resolve?
-- Auth model: token-based or certificate-based?
-- Fact reporting: what facts, how often, push or pull?
-- Is the agent mandatory or optional (SSH fallback)?
+- SSH connection pooling: how to maintain persistent connections across 200+ hosts without exhausting file descriptors?
+- Registration payload: what does the server send vs. what does it discover over SSH?
+- Auth model: SSH key-based only, or support for jump hosts/bastions?
+- Fact collection: structured command output (JSON) vs. parsing raw stdout?
 - Idempotent registration: register = apply desired state, no unregister/re-register
-- Error reporting: how does the agent surface useful diagnostic info?
+- Error reporting: how does the server surface SSH connection failures with useful diagnostics?
+- Host reachability: how does the server detect and mark hosts as unreachable?
 
 ---
 

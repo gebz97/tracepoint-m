@@ -165,9 +165,14 @@ pub async fn setup() -> Result<AppState, Box<dyn std::error::Error>> {
     seed_test_api_key(&db).await;
 
     let config = test_config(&url_owned)?;
+    let ssh_pool = Arc::new(tpm_server::ssh::pool::SshPool::new(
+        std::path::PathBuf::from("/dev/null"),
+        1,
+    ));
     Ok(AppState {
         config: Arc::new(config),
         db,
+        ssh_pool,
     })
 }
 

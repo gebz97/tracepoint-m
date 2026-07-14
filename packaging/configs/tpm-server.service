@@ -1,0 +1,25 @@
+[Unit]
+Description=Tracepoint Server
+Documentation=https://github.com/gebz/tracepoint-m
+After=network.target postgresql18.service openbao.service
+Requires=postgresql18.service
+Wants=openbao.service
+
+[Service]
+Type=simple
+User=tpm
+Group=tpm
+ExecStart=@@PREFIX@@/bin/tpm-server --config @@CONFIG_DIR@@/config.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=@@DATA_DIR@@ @@LOG_DIR@@
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
