@@ -45,6 +45,9 @@ pub fn router(state: AppState) -> Router {
                         .put(hosts::update)
                         .delete(hosts::delete),
                 )
+                .route("/hosts/{id}/facts", axum::routing::get(hosts::get_facts).post(hosts::collect_facts))
+                .route("/hosts/{id}/deploy-repos", axum::routing::post(hosts::deploy_repos))
+                .route("/hosts/register", axum::routing::post(hosts::register))
                 .route("/repos", axum::routing::get(repos::list).post(repos::create))
                 .route(
                     "/repos/{id}",

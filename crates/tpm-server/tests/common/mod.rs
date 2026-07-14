@@ -8,6 +8,8 @@ use sea_orm::*;
 use uuid::Uuid;
 
 const MIGRATION_UP_SQL: &str = include_str!("../../migrations/20250101000000_init/up.sql");
+const MIGRATION_SSH_SQL: &str =
+    include_str!("../../migrations/20250715000000_add_ssh_columns/up.sql");
 
 const ALL_TABLES: &[&str] = &[
     "host_installed_packages",
@@ -71,11 +73,9 @@ pub fn test_config(database_url: &str) -> Result<Config, Box<dyn std::error::Err
             listen: "127.0.0.1:0".to_string(),
         },
         content_store: ContentStoreConfig {
-            path: "/tmp/tpm-test-cas".to_string(),
             max_blob_size: "100mb".to_string(),
         },
         ssh: SshConfig {
-            key_path: "/dev/null".to_string(),
             pool_size: 1,
             timeout: "5s".to_string(),
         },
@@ -115,6 +115,9 @@ async fn ensure_schema(db: &sea_orm::DatabaseConnection) {
                 1,
             );
         let _ = db.execute_unprepared(&modified).await;
+    }
+    for stmt in split_statements(MIGRATION_SSH_SQL) {
+        let _ = db.execute_unprepared(&stmt).await;
     }
     MIGRATED.set(()).ok();
 }

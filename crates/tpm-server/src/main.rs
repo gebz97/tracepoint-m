@@ -29,13 +29,6 @@ enum Commands {
     Stop,
 }
 
-fn bundle_root() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
-}
-
 fn init_logging() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -47,8 +40,37 @@ fn init_logging() {
         .init();
 }
 
+fn parse_duration_secs(s: &str) -> u64 {
+    let trimmed = s.trim();
+    if trimmed.ends_with('h') {
+        let mut val = 3600u64;
+        if let Ok(n) = trimmed.trim_end_matches('h').trim().parse::<u64>() {
+            val = n * 3600;
+        }
+        val
+    } else if trimmed.ends_with('m') {
+        let mut val = 60u64;
+        if let Ok(n) = trimmed.trim_end_matches('m').trim().parse::<u64>() {
+            val = n * 60;
+        }
+        val
+    } else if trimmed.ends_with('s') {
+        let mut val = 60u64;
+        if let Ok(n) = trimmed.trim_end_matches('s').trim().parse::<u64>() {
+            val = n;
+        }
+        val
+    } else {
+        let mut val = 3600u64;
+        if let Ok(n) = trimmed.parse::<u64>() {
+            val = n;
+        }
+        val
+    }
+}
+
 async fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
-    let root = bundle_root();
+    let root = tpm_server::config::Config::bundle_root();
     info!(root = %root.display(), "initializing tracepoint");
 
     let data_dir = root.join("data");
@@ -63,52 +85,13 @@ async fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if !config_dir.join("config.yaml").exists() {
-        let default_config = r#"
-database:
-  host: 127.0.0.1
-  port: 5432
-  name: tpm
-  user: tpm
-  password: changeme
-  pool:
-    max_connections: 200
-    min_connections: 5
-    idle_timeout: "300s"
-
-server:
-  listen: "0.0.0.0:8443"
-
-content_store:
-  path: data/server/cas
-  max_blob_size: "4GiB"
-
-ssh:
-  key_path: config/ssh_host_key
-  pool_size: 200
-  timeout: "10s"
-
-openbao:
-  address: "http://127.0.0.1:8200"
-  token: ""
-
-hosts:
-  fact_refresh_interval: "1h"
-  unreachable_threshold: 3
-
-tasks:
-  fast_workers: 4
-  slow_workers: 2
-  default_timeout: "300s"
-
-errata:
-  sources: []
-
-webhook:
-  url: ""
-  secret: ""
-"#;
-        std::fs::write(config_dir.join("config.yaml"), default_config)?;
-        info!("wrote default config/config.yaml — edit before starting");
+        let template = root.join("configs").join("config.yaml");
+        if template.exists() {
+            std::fs::copy(&template, config_dir.join("config.yaml"))?;
+            info!("wrote config/config.yaml from template — edit before starting");
+        } else {
+            info!("no configs/config.yaml template found — create config/config.yaml manually");
+        }
     }
 
     if !config_dir.join("ssh_host_key").exists() {
@@ -163,10 +146,10 @@ webhook:
             let ready = std::process::Command::new(&pg_isready)
                 .args(["-h", "127.0.0.1", "-p", "5432"])
                 .output();
-            if let Ok(out) = ready {
-                if out.status.success() {
-                    break;
-                }
+            if let Ok(out) = ready
+                && out.status.success()
+            {
+                break;
             }
             retries -= 1;
             if retries == 0 {
@@ -176,16 +159,14 @@ webhook:
         }
 
         let _db_url = "postgres://127.0.0.1:5432/postgres";
-        let create_user = format!(
-            "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'tpm') THEN CREATE USER tpm WITH PASSWORD 'changeme'; END IF; END $$;"
-        );
+        let create_user =
+            "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'tpm') THEN CREATE USER tpm WITH PASSWORD 'changeme'; END IF; END $$;".to_string();
         std::process::Command::new(&psql)
             .args(["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-c", &create_user])
             .output()?;
 
-        let create_db = format!(
-            "SELECT 'CREATE DATABASE tpm OWNER tpm' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'tpm')\\gexec"
-        );
+        let create_db =
+            "SELECT 'CREATE DATABASE tpm OWNER tpm' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'tpm')\\gexec".to_string();
         std::process::Command::new(&psql)
             .args(["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-c", &create_db])
             .output()?;
@@ -225,20 +206,41 @@ async fn cmd_start(config_path: &std::path::Path) -> Result<(), Box<dyn std::err
     let db_conn = db::create_pool(&config).await?;
 
     let ssh_pool = Arc::new(tpm_server::ssh::pool::SshPool::new(
-        std::path::PathBuf::from(&config.ssh.key_path),
+        config.ssh_key_path(),
         config.ssh.pool_size as usize,
     ));
 
     let listen_addr = config.server.listen.clone();
     let state = AppState {
-        config: Arc::new(config),
+        config: Arc::new(config.clone()),
         db: db_conn,
         ssh_pool,
     };
 
+    let health_checker = tpm_server::ssh::health::HealthChecker::new(
+        state.db.clone(),
+        config.ssh_key_path(),
+    );
+
+    let checker = health_checker;
+    tokio::spawn(async move {
+        checker.run(60).await;
+    });
+
+    let fact_refresher = tpm_server::ssh::fact_refresher::FactRefresher::new(
+        state.db.clone(),
+        config.ssh_key_path(),
+    );
+
+    let refresh_secs = parse_duration_secs(&config.hosts.fact_refresh_interval);
+    let refresher = fact_refresher;
+    tokio::spawn(async move {
+        refresher.run(refresh_secs).await;
+    });
+
     let app = tpm_server::api::router(state);
 
-    let pid_file = bundle_root().join("data").join("tpm-server.pid");
+    let pid_file = config.pid_file();
     std::fs::write(&pid_file, std::process::id().to_string())?;
 
     let listener = tokio::net::TcpListener::bind(&listen_addr).await?;
@@ -250,7 +252,9 @@ async fn cmd_start(config_path: &std::path::Path) -> Result<(), Box<dyn std::err
 }
 
 fn cmd_stop() -> Result<(), Box<dyn std::error::Error>> {
-    let pid_file = bundle_root().join("data").join("tpm-server.pid");
+    let pid_file = tpm_server::config::Config::bundle_root()
+        .join("data")
+        .join("tpm-server.pid");
     let content = std::fs::read_to_string(&pid_file)?;
     let pid: u32 = content.trim().parse()?;
     info!(pid = pid, "stopping server");

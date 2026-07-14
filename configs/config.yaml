@@ -1,0 +1,40 @@
+database:
+  host: 127.0.0.1
+  port: 5432
+  name: tpm
+  user: tpm
+  password: changeme
+  pool:
+    max_connections: 200
+    min_connections: 5
+    idle_timeout: "300s"
+
+server:
+  listen: "0.0.0.0:8443"
+
+content_store:
+  max_blob_size: "4GiB"
+
+ssh:
+  pool_size: 200
+  timeout: "10s"
+
+openbao:
+  address: "http://127.0.0.1:8200"
+  token: ""
+
+hosts:
+  fact_refresh_interval: "1h"
+  unreachable_threshold: 3
+
+tasks:
+  fast_workers: 4
+  slow_workers: 2
+  default_timeout: "300s"
+
+errata:
+  sources: []
+
+webhook:
+  url: ""
+  secret: ""

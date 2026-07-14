@@ -250,7 +250,7 @@ pub async fn sync(
     Path(id): Path<Uuid>,
 ) -> Result<Json<SyncResponse>, AppError> {
     let cas = crate::cas::CasStore::new(
-        &state.config.content_store.path,
+        state.config.content_store_path(),
         parse_size(&state.config.content_store.max_blob_size),
     );
     let syncer = RepoSyncer::new(cas).map_err(|e| AppError::Internal(e.to_string()))?;

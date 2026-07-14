@@ -1,11 +1,14 @@
+pub mod fact_refresher;
+pub mod facts;
+pub mod health;
 pub mod pool;
+pub mod repo_deploy;
 
+use russh::client::{Config, Handler};
+use russh::keys::{PrivateKeyWithHashAlg, load_secret_key};
+use russh::ChannelMsg;
+use std::path::Path;
 use std::sync::Arc;
-
-use russh::client::{Config, Handler, Msg, Session};
-use russh::ChannelId;
-use russh_keys::key::PrivateKey;
-use tokio::sync::mpsc;
 
 #[derive(Debug)]
 pub struct ExecResult {
@@ -16,14 +19,22 @@ pub struct ExecResult {
 
 #[derive(Debug)]
 pub enum SshError {
+    Russh(russh::Error),
     Connection(String),
     Authentication(String),
     Command(String),
 }
 
+impl From<russh::Error> for SshError {
+    fn from(e: russh::Error) -> Self {
+        SshError::Russh(e)
+    }
+}
+
 impl std::fmt::Display for SshError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            SshError::Russh(e) => write!(f, "SSH error: {}", e),
             SshError::Connection(e) => write!(f, "SSH connection failed: {}", e),
             SshError::Authentication(e) => write!(f, "SSH authentication failed: {}", e),
             SshError::Command(e) => write!(f, "SSH command failed: {}", e),
@@ -33,65 +44,23 @@ impl std::fmt::Display for SshError {
 
 impl std::error::Error for SshError {}
 
-enum ChannelMsg {
-    Data(Vec<u8>),
-    ExtendedData(Vec<u8>),
-    ExitStatus(u32),
-    Close,
+impl From<SshError> for crate::error::AppError {
+    fn from(e: SshError) -> Self {
+        crate::error::AppError::Internal(e.to_string())
+    }
 }
 
-struct ExecHandler {
-    tx: mpsc::UnboundedSender<ChannelMsg>,
-}
+struct IgnoreHostKey;
 
-impl Handler for ExecHandler {
+impl Handler for IgnoreHostKey {
     type Error = SshError;
 
+    #[allow(clippy::manual_async_fn)]
     fn check_server_key(
         &mut self,
         _server_public_key: &russh::keys::PublicKey,
     ) -> impl std::future::Future<Output = Result<bool, Self::Error>> + Send {
         async { Ok(true) }
-    }
-
-    fn data(
-        &mut self,
-        _channel: ChannelId,
-        data: &[u8],
-        _session: &mut Session,
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
-        let _ = self.tx.send(ChannelMsg::Data(data.to_vec()));
-        async { Ok(()) }
-    }
-
-    fn extended_data(
-        &mut self,
-        _channel: ChannelId,
-        _ext: u32,
-        data: &[u8],
-        _session: &mut Session,
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
-        let _ = self.tx.send(ChannelMsg::ExtendedData(data.to_vec()));
-        async { Ok(()) }
-    }
-
-    fn exit_status(
-        &mut self,
-        _channel: ChannelId,
-        exit_status: u32,
-        _session: &mut Session,
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
-        let _ = self.tx.send(ChannelMsg::ExitStatus(exit_status));
-        async { Ok(()) }
-    }
-
-    fn channel_close(
-        &mut self,
-        _channel: ChannelId,
-        _session: &mut Session,
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
-        let _ = self.tx.send(ChannelMsg::Close);
-        async { Ok(()) }
     }
 }
 
@@ -99,24 +68,22 @@ pub async fn exec(
     host: &str,
     port: u16,
     user: &str,
-    key_path: &str,
+    key_path: &Path,
     command: &str,
 ) -> Result<ExecResult, SshError> {
-    let key = russh_keys::load_secret_key(key_path, None)
+    let key = load_secret_key(key_path, None)
         .map_err(|e| SshError::Authentication(e.to_string()))?;
 
     let config = Arc::new(Config::default());
-    let (tx, mut rx) = mpsc::unbounded_channel();
-
-    let handler = ExecHandler { tx };
-
     let addr = format!("{}:{}", host, port);
-    let mut handle = russh::client::connect(config, addr.as_str(), handler)
+
+    let mut handle = russh::client::connect(config, addr.as_str(), IgnoreHostKey)
         .await
         .map_err(|e| SshError::Connection(e.to_string()))?;
 
+    let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), None);
     let auth_result = handle
-        .authenticate_publickey(user, PrivateKey::new(key, None))
+        .authenticate_publickey(user, key_with_alg)
         .await
         .map_err(|e| SshError::Authentication(e.to_string()))?;
 
@@ -126,17 +93,14 @@ pub async fn exec(
         ));
     }
 
-    let mut session = handle.new_session();
-    let channel = session
+    let mut channel = handle
         .channel_open_session()
+        .await
         .map_err(|e| SshError::Command(e.to_string()))?;
 
-    session
-        .exec(channel, true, command.as_bytes())
-        .map_err(|e| SshError::Command(e.to_string()))?;
-
-    session
-        .eof(channel)
+    channel
+        .exec(true, command.as_bytes())
+        .await
         .map_err(|e| SshError::Command(e.to_string()))?;
 
     let mut result = ExecResult {
@@ -145,14 +109,34 @@ pub async fn exec(
         stderr: Vec::new(),
     };
 
-    while let Some(msg) = rx.recv().await {
+    while let Some(msg) = channel.wait().await {
         match msg {
-            ChannelMsg::Data(d) => result.stdout.extend_from_slice(&d),
-            ChannelMsg::ExtendedData(d) => result.stderr.extend_from_slice(&d),
-            ChannelMsg::ExitStatus(s) => result.exit_status = Some(s),
+            ChannelMsg::Data { data } => result.stdout.extend_from_slice(&data),
+            ChannelMsg::ExtendedData { data, .. } => result.stderr.extend_from_slice(&data),
+            ChannelMsg::ExitStatus { exit_status } => result.exit_status = Some(exit_status),
             ChannelMsg::Close => break,
+            _ => {}
         }
     }
 
     Ok(result)
+}
+
+pub async fn check_reachable(
+    host: &str,
+    port: u16,
+    user: &str,
+    key_path: &Path,
+) -> Result<(), SshError> {
+    let result = exec(host, port, user, key_path, "echo ok").await?;
+    match result.exit_status {
+        Some(0) => Ok(()),
+        Some(code) => Err(SshError::Command(format!(
+            "health check returned exit code {}",
+            code
+        ))),
+        None => Err(SshError::Command(
+            "health check terminated by signal".to_string(),
+        )),
+    }
 }

@@ -476,3 +476,161 @@ async fn test_forbidden_with_invalid_api_key() -> Result<(), Box<dyn std::error:
     common::truncate_all(&db).await;
     Ok(())
 }
+
+#[tokio::test]
+async fn test_register_host() -> Result<(), Box<dyn std::error::Error>> {
+    let (app, db) = setup().await?;
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/hosts/register")
+                .header("content-type", "application/json")
+                .header(api_key_header().0, api_key_header().1)
+                .body(Body::from(
+                    serde_json::json!({
+                        "name": "registered-host-01",
+                        "ip_address": "10.0.0.50",
+                        "os_family": "rhel"
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await?;
+    let json: serde_json::Value = serde_json::from_slice(&body)?;
+    assert_eq!(json["name"], "registered-host-01");
+    assert_eq!(json["registered"], true);
+    assert!(json["id"].is_string());
+    common::truncate_all(&db).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_register_host_idempotent() -> Result<(), Box<dyn std::error::Error>> {
+    let (app, db) = setup().await?;
+
+    let resp1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/hosts/register")
+                .header("content-type", "application/json")
+                .header(api_key_header().0, api_key_header().1)
+                .body(Body::from(
+                    serde_json::json!({
+                        "name": "idempotent-host",
+                        "ip_address": "10.0.0.51"
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(resp1.status(), StatusCode::CREATED);
+
+    let resp2 = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/hosts/register")
+                .header("content-type", "application/json")
+                .header(api_key_header().0, api_key_header().1)
+                .body(Body::from(
+                    serde_json::json!({
+                        "name": "idempotent-host",
+                        "ip_address": "10.0.0.51"
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp2.into_body(), usize::MAX).await?;
+    let json: serde_json::Value = serde_json::from_slice(&body)?;
+    assert_eq!(json["registered"], false);
+    common::truncate_all(&db).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_register_host_unauthorized() -> Result<(), Box<dyn std::error::Error>> {
+    let (app, db) = setup().await?;
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/hosts/register")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "name": "no-auth-host"
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    common::truncate_all(&db).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_get_facts_not_found() -> Result<(), Box<dyn std::error::Error>> {
+    let (app, db) = setup().await?;
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/hosts/00000000-0000-0000-0000-000000000000/facts")
+                .header(api_key_header().0, api_key_header().1)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    common::truncate_all(&db).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_get_facts_empty() -> Result<(), Box<dyn std::error::Error>> {
+    let (app, db) = setup().await?;
+
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/hosts")
+                .header("content-type", "application/json")
+                .header(api_key_header().0, api_key_header().1)
+                .body(Body::from(host_json("facts-host-01")))?,
+        )
+        .await?;
+    let body = axum::body::to_bytes(create_resp.into_body(), usize::MAX).await?;
+    let json: serde_json::Value = serde_json::from_slice(&body)?;
+    let host_id = match json["id"].as_str() {
+        Some(v) => v,
+        None => return Err("missing id field".into()),
+    };
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/hosts/{}/facts", host_id))
+                .header(api_key_header().0, api_key_header().1)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await?;
+    let json: serde_json::Value = serde_json::from_slice(&body)?;
+    assert_eq!(json["installed_packages_count"], 0);
+    assert!(json["facts"].is_object());
+    common::truncate_all(&db).await;
+    Ok(())
+}

@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use std::path::Path;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     pub database: DatabaseConfig,
     pub server: ServerConfig,
@@ -14,7 +14,7 @@ pub struct Config {
     pub webhook: WebhookConfig,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct DatabaseConfig {
     pub host: String,
     pub port: u16,
@@ -24,56 +24,54 @@ pub struct DatabaseConfig {
     pub pool: PoolConfig,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct PoolConfig {
     pub max_connections: u32,
     pub min_connections: u32,
     pub idle_timeout: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct ServerConfig {
     pub listen: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct ContentStoreConfig {
-    pub path: String,
     pub max_blob_size: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct SshConfig {
-    pub key_path: String,
     pub pool_size: u32,
     pub timeout: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct OpenBaoConfig {
     pub address: String,
     pub token: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct HostsConfig {
     pub fact_refresh_interval: String,
     pub unreachable_threshold: u32,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct TasksConfig {
     pub fast_workers: u32,
     pub slow_workers: u32,
     pub default_timeout: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct ErrataConfig {
     pub sources: Vec<ErrataSourceConfig>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct ErrataSourceConfig {
     #[serde(rename = "type")]
     pub source_type: String,
@@ -81,7 +79,7 @@ pub struct ErrataSourceConfig {
     pub interval: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct WebhookConfig {
     pub url: String,
     pub secret: String,
@@ -91,30 +89,33 @@ impl Config {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, Box<dyn std::error::Error>> {
         let path = path.as_ref();
         let contents = std::fs::read_to_string(path)?;
-        let mut config: Config = serde_yaml::from_str(&contents)?;
-
-        let base = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-        config.resolve_paths(&base);
-
+        let config: Config = serde_yaml::from_str(&contents)?;
         Ok(config)
     }
 
-    fn resolve_paths(&mut self, base: &Path) {
-        if !Path::new(&self.content_store.path).is_absolute() {
-            self.content_store.path = base
-                .join(&self.content_store.path)
-                .to_string_lossy()
-                .to_string();
+    pub fn bundle_root() -> std::path::PathBuf {
+        match std::env::current_exe() {
+            Ok(exe) => match exe.parent() {
+                Some(p) => p.to_path_buf(),
+                None => std::path::PathBuf::from("."),
+            },
+            Err(_) => match std::env::current_dir() {
+                Ok(d) => d,
+                Err(_) => std::path::PathBuf::from("."),
+            },
         }
-        if !Path::new(&self.ssh.key_path).is_absolute() {
-            self.ssh.key_path = base
-                .join(&self.ssh.key_path)
-                .to_string_lossy()
-                .to_string();
-        }
+    }
+
+    pub fn content_store_path(&self) -> std::path::PathBuf {
+        Self::bundle_root().join("data").join("cas")
+    }
+
+    pub fn ssh_key_path(&self) -> std::path::PathBuf {
+        Self::bundle_root().join("config").join("ssh_host_key")
+    }
+
+    pub fn pid_file(&self) -> std::path::PathBuf {
+        Self::bundle_root().join("data").join("tpm-server.pid")
     }
 
     pub fn database_url(&self) -> String {
@@ -144,10 +145,8 @@ database:
 server:
   listen: "0.0.0.0:8080"
 content_store:
-  path: data/cas
   max_blob_size: "100mb"
 ssh:
-  key_path: config/ssh_host_key
   pool_size: 20
   timeout: "30s"
 openbao:
@@ -187,12 +186,9 @@ webhook:
         assert_eq!(config.database.pool.max_connections, 10);
         assert_eq!(config.server.listen, "0.0.0.0:8080");
 
-        let exe_base = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-        assert_eq!(config.content_store.path, exe_base.join("data/cas").to_string_lossy().to_string());
-        assert_eq!(config.ssh.key_path, exe_base.join("config/ssh_host_key").to_string_lossy().to_string());
+        let bundle = Config::bundle_root();
+        assert_eq!(config.content_store_path(), bundle.join("data/cas"));
+        assert_eq!(config.ssh_key_path(), bundle.join("config/ssh_host_key"));
         assert_eq!(config.ssh.pool_size, 20);
         assert_eq!(config.hosts.unreachable_threshold, 3);
         assert_eq!(config.tasks.fast_workers, 4);

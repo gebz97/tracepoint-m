@@ -1,9 +1,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use super::{exec, ExecResult, SshError};
+use super::{exec, check_reachable, ExecResult, SshError};
 
 #[derive(Clone, Debug, Hash, Eq, PartialEq)]
 struct ConnKey {
@@ -50,7 +49,7 @@ impl SshPool {
             host,
             port,
             user,
-            self.key_path.to_string_lossy().as_ref(),
+            &self.key_path,
             command,
         )
         .await;
@@ -87,15 +86,7 @@ impl SshPool {
         port: u16,
         user: &str,
     ) -> Result<(), SshError> {
-        let result = self.exec(host, port, user, "echo ok").await?;
-        if result.exit_status == Some(0) {
-            Ok(())
-        } else {
-            Err(SshError::Command(format!(
-                "ping failed with exit status {:?}",
-                result.exit_status
-            )))
-        }
+        check_reachable(host, port, user, &self.key_path).await
     }
 
     pub async fn remove(&self, host: &str, port: u16, user: &str) {

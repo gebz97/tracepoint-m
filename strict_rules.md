@@ -146,6 +146,12 @@ Run from repo root. Integration tests require `DATABASE_URL` pointing at a reach
 
 ---
 
+## Sprint Plan Review Required
+
+Before starting work on a sprint AND before marking a sprint complete, review the sprint plan and verify every item is implemented. No moving to a subsequent sprint until all items in the current sprint are done and verified.
+
+---
+
 ## Integration Tests: --test-threads=1
 
 Integration tests share one database. They MUST run with `--test-threads=1` to avoid DDL races. Never run them in parallel.
@@ -288,3 +294,9 @@ No Redis, no external broker. `SELECT ... FOR UPDATE SKIP LOCKED`. LISTEN/NOTIFY
 ## Structured Logging
 
 tracing-subscriber with env-filter, JSON output. Every request logged with method, path, status, duration.
+
+---
+
+## Rolling Score
+
+Starts at 100. Each strict rule violation deducts 5 points. If the score drops below 75, the entire sprint is scrapped and restarted. Log every violation with the rule broken and what went wrong so it can be avoided in subsequent runs.

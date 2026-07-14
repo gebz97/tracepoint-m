@@ -262,3 +262,192 @@ pub async fn delete(
 
     Ok(StatusCode::NO_CONTENT)
 }
+
+#[derive(Debug, Deserialize)]
+pub struct RegisterHost {
+    pub name: String,
+    pub ip_address: Option<String>,
+    pub os_family: Option<String>,
+    pub os_version: Option<String>,
+    pub architecture: Option<String>,
+    pub kernel_version: Option<String>,
+    pub ssh_user: Option<String>,
+    pub ssh_port: Option<i32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RegisterHostResponse {
+    pub id: Uuid,
+    pub name: String,
+    pub registered: bool,
+}
+
+pub async fn register(
+    State(state): State<AppState>,
+    Json(input): Json<RegisterHost>,
+) -> Result<(StatusCode, Json<RegisterHostResponse>), AppError> {
+    let now = chrono::Utc::now();
+
+    let existing = host::Entity::find()
+        .filter(host::Column::Name.eq(&input.name))
+        .one(&state.db)
+        .await?;
+
+    if let Some(m) = existing {
+        return Ok((
+            StatusCode::OK,
+            Json(RegisterHostResponse {
+                id: m.id,
+                name: m.name,
+                registered: false,
+            }),
+        ));
+    }
+
+    let os_family = match input.os_family {
+        Some(v) => v,
+        None => "unknown".to_string(),
+    };
+    let ssh_user = match input.ssh_user {
+        Some(v) => v,
+        None => "root".to_string(),
+    };
+    let ssh_port = match input.ssh_port {
+        Some(v) => v,
+        None => 22,
+    };
+
+    let model = host::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        name: Set(input.name),
+        ip_address: Set(input.ip_address),
+        os_family: Set(os_family),
+        os_version: Set(input.os_version),
+        architecture: Set(input.architecture),
+        kernel_version: Set(input.kernel_version),
+        status: Set("active".to_string()),
+        location_id: Set(None),
+        ssh_user: Set(Some(ssh_user)),
+        ssh_port: Set(Some(ssh_port)),
+        created_at: Set(now.into()),
+        updated_at: Set(now.into()),
+    };
+
+    let result = model.insert(&state.db).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(RegisterHostResponse {
+            id: result.id,
+            name: result.name,
+            registered: true,
+        }),
+    ))
+}
+
+#[derive(Debug, Serialize)]
+pub struct CollectFactsResponse {
+    pub host_id: Uuid,
+    pub facts_collected: bool,
+}
+
+pub async fn collect_facts(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<CollectFactsResponse>, AppError> {
+    let h = host::Entity::find_by_id(id)
+        .one(&state.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    let key_path = state.config.ssh_key_path();
+    let facts = crate::ssh::facts::collect_facts(&h, &key_path)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
+    crate::ssh::facts::store_facts(&state.db, id, &facts).await?;
+
+    Ok(Json(CollectFactsResponse {
+        host_id: id,
+        facts_collected: true,
+    }))
+}
+
+#[derive(Debug, Serialize)]
+pub struct HostFactsResponse {
+    pub host_id: Uuid,
+    pub facts: std::collections::HashMap<String, String>,
+    pub installed_packages_count: u64,
+}
+
+pub async fn get_facts(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<HostFactsResponse>, AppError> {
+    let _ = host::Entity::find_by_id(id)
+        .one(&state.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    let facts_models = crate::entities::host_facts::Entity::find()
+        .filter(crate::entities::host_facts::Column::HostId.eq(id))
+        .all(&state.db)
+        .await?;
+
+    let mut facts = std::collections::HashMap::new();
+    for f in facts_models {
+        facts.insert(f.fact_key, f.fact_value);
+    }
+
+    let packages_count = crate::entities::host_installed_packages::Entity::find()
+        .filter(crate::entities::host_installed_packages::Column::HostId.eq(id))
+        .count(&state.db)
+        .await?;
+
+    Ok(Json(HostFactsResponse {
+        host_id: id,
+        facts,
+        installed_packages_count: packages_count,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeployReposRequest {
+    pub repo_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DeployReposResponse {
+    pub host_id: Uuid,
+    pub results: Vec<String>,
+}
+
+pub async fn deploy_repos(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<DeployReposRequest>,
+) -> Result<Json<DeployReposResponse>, AppError> {
+    let h = host::Entity::find_by_id(id)
+        .one(&state.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    let mut repos = Vec::new();
+    for repo_id in &input.repo_ids {
+        let r = crate::entities::repo::Entity::find_by_id(*repo_id)
+            .one(&state.db)
+            .await?
+            .ok_or(AppError::NotFound)?;
+        repos.push(r);
+    }
+
+    let deployments = crate::ssh::repo_deploy::generate_repo_config(&h.os_family, &repos);
+    let key_path = state.config.ssh_key_path();
+    let results = crate::ssh::repo_deploy::deploy_to_host(&h, &key_path, &deployments)
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
+    Ok(Json(DeployReposResponse {
+        host_id: id,
+        results,
+    }))
+}
